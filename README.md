@@ -90,7 +90,16 @@ dialog use kar leti hai (kaam same, look purana).
 5. **BGM** me audio choose karke full/custom range, mix mode aur volume set karein.
 6. **Export** me output path aur quality select karke **Render Video** dabayein.
 
+**Template (video badal kar wahi setup reuse karein):** sidebar se **Save Template**
+dabayein — overlays, text, end card aur BGM ki saari settings ek `.json` file me save
+hoti hain (main video nahi). Naya video import karke **Load Template** se wahi file
+choose karein; baaki sab settings wapas aa jati hain aur aap sirf video badalte rahein.
+Template load karne se pehle naya video import karna zaroori hai. Kisi asset (logo,
+green clip, end card, BGM) ki file delete/move ho gayi ho to app usi ka saaf message
+dikhati hai.
+
 **Shortcuts:** `Space` = play/pause, `Ctrl+O` = import video, `Ctrl+T` = naya text,
+`Ctrl+S` = template save, `Ctrl+L` = template load,
 `F11` / `⛶` = maximize/restore, `Esc` = maximize se bahar.
 
 **Preview player:** Import ke baad `▶` se video chalti hai (real-time, muted preview).

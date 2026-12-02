@@ -264,7 +264,7 @@ class OverlaysTab(BaseTab):
             ctk.CTkLabel(row, text="Text", font=ctk.CTkFont(size=11), text_color=MUTED, width=48, anchor="w").pack(side="left")
             e = ctk.CTkEntry(row, textvariable=text_var, width=130, height=28, font=ctk.CTkFont(size=11), fg_color=PANEL_2, border_color=BORDER)
             e.pack(side="left", padx=4)
-            color_var = ctk.StringVar(value="#FF0033")
+            color_var = ctk.StringVar(value=overlay.color)
             ctk.CTkLabel(row, text="Color", font=ctk.CTkFont(size=11), text_color=MUTED).pack(side="left", padx=(6, 4))
             ctk.CTkEntry(row, textvariable=color_var, width=76, height=28, font=ctk.CTkFont(size=11), fg_color=PANEL_2, border_color=BORDER).pack(side="left", padx=2)
             ctk.CTkButton(
@@ -383,7 +383,8 @@ class OverlaysTab(BaseTab):
 
     def _regen_button(self, overlay, text, color, var):
         overlay.label = text or "SUBSCRIBE"
-        make_subscribe_png(overlay.source, overlay.label, color)
+        overlay.color = color or "#FF0033"
+        make_subscribe_png(overlay.source, overlay.label, overlay.color)
         var.set(os.path.basename(overlay.source))
         self.app.refresh_all()
 
@@ -769,12 +770,34 @@ class EndTab(BaseTab):
         self.audio_var.set(end.use_audio)
         self.start_entry.set(format_time(0))
         self.duration_entry.set(format_time(end.duration))
+        self._show_info()
+        self.app.refresh_all()
+
+    def _show_info(self):
+        end = self.app.project.end
+        if not end.path:
+            self.info.configure(text="No file selected")
+            return
+        info = probe(end.path)
+        if not info.width:
+            self.info.configure(text="File missing/corrupt")
+            return
+        image = os.path.splitext(end.path)[1].lower() in IMAGE_SUFFIXES
         self.info.configure(
             text=(f"Image · {info.width}x{info.height}" if image else
                   f"{info.width}x{info.height} · {format_time(info.duration)} · "
                   f"{'audio ✔' if info.has_audio else 'no audio'}")
         )
-        self.app.refresh_all()
+
+    def sync(self):
+        end = self.app.project.end
+        self.path_var.set(end.path)
+        self.mode_var.set("Overlay at end" if end.mode == "overlay" else "Append after video")
+        self.duration_entry.set(format_time(end.duration))
+        self.start_entry.set(format_time(end.start))
+        self.enable_var.set(end.enabled)
+        self.audio_var.set(end.use_audio)
+        self._show_info()
 
     def _mode(self, value):
         self.app.project.end.mode = "overlay" if value == "Overlay at end" else "append"
@@ -857,9 +880,12 @@ class BgmTab(BaseTab):
 
         row = ctk.CTkFrame(f, fg_color="transparent")
         row.pack(fill="x", padx=14, pady=8)
-        ValueSlider(row, "Volume", 0.5, 0, 2, self._set_volume, width=170, digits=2).pack(side="left")
-        ValueSlider(row, "Fade in", 0.5, 0, 5, self._set_fade_in, width=140, digits=2).pack(side="left", padx=10)
-        ValueSlider(row, "Fade out", 0.8, 0, 5, self._set_fade_out, width=140, digits=2).pack(side="left")
+        self.volume_slider = ValueSlider(row, "Volume", 0.5, 0, 2, self._set_volume, width=170, digits=2)
+        self.volume_slider.pack(side="left")
+        self.fade_in_slider = ValueSlider(row, "Fade in", 0.5, 0, 5, self._set_fade_in, width=140, digits=2)
+        self.fade_in_slider.pack(side="left", padx=10)
+        self.fade_out_slider = ValueSlider(row, "Fade out", 0.8, 0, 5, self._set_fade_out, width=140, digits=2)
+        self.fade_out_slider.pack(side="left")
 
         caption(f, "Loop on hone par music file apne aap repeat hoga.\n"
                    "Ducking: original awaaz aate hi BGM apne aap neeche ho jata hai (sidechain compression).", padx=14, pady=(4, 14))
@@ -885,8 +911,37 @@ class BgmTab(BaseTab):
         self.enable_var.set(True)
         bgm.duration = min(10.0, info.duration or 10.0)
         self._sync_end()
-        self.info.configure(text=f"Audio · {format_time(info.duration)}")
+        self._show_info()
         self.app.refresh_all()
+
+    def _show_info(self):
+        bgm = self.app.project.bgm
+        if not bgm.path:
+            self.info.configure(text="No audio selected")
+            return
+        info = probe(bgm.path)
+        self.info.configure(
+            text=(f"Audio · {format_time(info.duration)}"
+                  if (info.duration > 0 or info.has_audio) else "File missing/corrupt")
+        )
+
+    def sync(self):
+        bgm = self.app.project.bgm
+        self.path_var.set(bgm.path)
+        self.enable_var.set(bgm.enabled)
+        self.loop_var.set(bgm.loop)
+        self.full_var.set(bgm.full)
+        self.mix_var.set("Audio ducking" if bgm.ducking else "Fixed level")
+        self.src_entry.set(format_time(bgm.src_start))
+        self.timeline_entry.set(format_time(bgm.timeline_start))
+        self._sync_end()
+        self.volume_slider.set(bgm.volume)
+        self.fade_in_slider.set(bgm.fade_in)
+        self.fade_out_slider.set(bgm.fade_out)
+        state = "disabled" if bgm.full else "normal"
+        self.timeline_entry.entry.configure(state=state)
+        self.end_entry.entry.configure(state=state)
+        self._show_info()
 
     def _toggle(self):
         self.app.project.bgm.enabled = bool(self.enable_var.get())

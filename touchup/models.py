@@ -41,6 +41,7 @@ class Overlay:
     size: float = 0.18  # width as a fraction of frame width
     aspect: float = 3.2  # source width / height
     label: str = "SUBSCRIBE"
+    color: str = "#FF0033"  # subscribe button accent
     fade: float = 0.25
     enabled: bool = True
 

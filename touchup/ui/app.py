@@ -10,7 +10,8 @@ import customtkinter as ctk
 
 from ..media import format_time, probe
 from ..models import Project
-from .dialogs import ask_open_file
+from ..template import load_template as read_template, save_template as write_template
+from .dialogs import ask_open_file, ask_save_file
 from .preview import PreviewPanel
 from .tabs import AUDIO_TYPES, BgmTab, EndTab, ExportTab, OverlaysTab, TextTab, VIDEO_TYPES
 from .widgets import (
@@ -53,6 +54,8 @@ class TouchUpApp(ctk.CTk):
         self.bind("<space>", self._space)
         self.bind("<Control-o>", lambda _e: self.import_video())
         self.bind("<Control-t>", self._add_text)
+        self.bind("<Control-s>", lambda _e: self.save_template())
+        self.bind("<Control-l>", lambda _e: self.load_template())
         self.bind("<F11>", lambda _e: self.toggle_fullscreen())
         self.bind("<Escape>", lambda _e: self._leave_fullscreen())
         self.protocol("WM_DELETE_WINDOW", self._close)
@@ -108,7 +111,19 @@ class TouchUpApp(ctk.CTk):
         ctk.CTkButton(
             sidebar, text="Help / Shortcuts", height=32, corner_radius=9, fg_color="transparent",
             text_color=MUTED, font=ctk.CTkFont(size=11), command=self.show_help,
-        ).grid(row=4, column=0, sticky="ew", padx=12, pady=(0, 14))
+        ).grid(row=5, column=0, sticky="ew", padx=12, pady=(0, 14))
+
+        templates = ctk.CTkFrame(sidebar, fg_color="transparent")
+        templates.grid(row=4, column=0, sticky="ew", padx=12, pady=(0, 4))
+        templates.grid_columnconfigure((0, 1), weight=1)
+        ctk.CTkButton(
+            templates, text="Save Template", height=30, corner_radius=9, fg_color=PANEL_2,
+            hover_color=BORDER, font=ctk.CTkFont(size=11), command=self.save_template,
+        ).grid(row=0, column=0, sticky="ew", padx=(0, 3))
+        ctk.CTkButton(
+            templates, text="Load Template", height=30, corner_radius=9, fg_color=PANEL_2,
+            hover_color=BORDER, font=ctk.CTkFont(size=11), command=self.load_template,
+        ).grid(row=0, column=1, sticky="ew", padx=(3, 0))
 
         # main column
         main = ctk.CTkFrame(self, fg_color=BG)
@@ -217,6 +232,63 @@ class TouchUpApp(ctk.CTk):
         self.preview.project_changed()
         self.refresh_all()
 
+    def save_template(self):
+        default = "touchup-template.json"
+        if self.project.has_media:
+            default = os.path.splitext(os.path.basename(self.project.media.path))[0] + "-template.json"
+        path = ask_save_file(
+            "Template save karein", ".json",
+            [("TouchUp template", "*.json"), ("All files", "*.*")],
+            initialfile=default, parent=self,
+        )
+        if not path:
+            return
+        try:
+            write_template(path, self.project)
+        except Exception as exc:
+            mb.showerror("Template save nahi hua", str(exc), parent=self)
+            return
+        self.footer_label.configure(text=f"Template saved  •  {os.path.basename(path)}")
+        mb.showinfo(
+            "Template saved",
+            "Settings save ho gayi:\n" + path +
+            "\n\nKisi bhi naye video ke saath Load Template use karein.",
+            parent=self,
+        )
+
+    def load_template(self):
+        if not self.project.has_media:
+            mb.showwarning(
+                "Pehle video import karein",
+                "Template load karne se pehle main video import karein.", parent=self,
+            )
+            return
+        path = ask_open_file(
+            "TouchUp template choose karein",
+            [("TouchUp template", "*.json"), ("All files", "*.*")],
+            parent=self,
+        )
+        if not path:
+            return
+        try:
+            overlays, texts, end, bgm = read_template(path, self.temp_dir)
+        except Exception as exc:
+            mb.showerror("Template load nahi hua", str(exc), parent=self)
+            return
+        self.project.overlays = overlays
+        self.project.texts = texts
+        self.project.end = end
+        self.project.bgm = bgm
+        self.overlays_tab.refresh()
+        self.text_tab.refresh()
+        self.end_tab.sync()
+        self.bgm_tab.sync()
+        self.preview.project_changed()
+        self.text_tab.refresh_summary()
+        self.export_tab.refresh_summary()
+        self.show_tab("overlays")
+        self.footer_label.configure(text=f"Template loaded  •  {os.path.basename(path)}")
+
     def refresh_all(self):
         self.preview.draw_timeline()
         self.preview.render_preview()
@@ -251,9 +323,13 @@ class TouchUpApp(ctk.CTk):
             "4) End Card: video/image ko end me append karein, ya video ke end par overlay karein.\n"
             "5) BGM: full video ya custom range, loop, volume, fade in/out aur audio ducking.\n"
             "6) Export: quality choose karke Render dabayein.\n\n"
+            "Template: sidebar se Save Template — sirf video chhod kar sab settings\n"
+            "(overlays, text, end card, BGM) save hoti hain. Naye video ke saath\n"
+            "Load Template se wahi setup wapas milta hai.\n\n"
             "Timeline: +/− ya mouse wheel se zoom, Fit se poora video, Shift+wheel se pan.\n"
             "Preview: 'Go to' me time likh kar Enter — exact time par jump.\n\n"
             "Shortcuts: Space = play/pause, Ctrl+O = import, Ctrl+T = naya text,\n"
+            "Ctrl+S = template save, Ctrl+L = template load,\n"
             "F11 ya ⛶ = maximize/restore, Esc = maximize se bahar.",
             parent=self,
         )
