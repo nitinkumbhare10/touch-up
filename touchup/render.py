@@ -39,6 +39,24 @@ def _is_image(path: str) -> bool:
     return os.path.splitext(path)[1].lower() in IMAGE_SUFFIXES
 
 
+def _readable(path: str, role: str, video: bool = True) -> str:
+    """Fail early with the file name when a picker got an empty/corrupt file."""
+    name = os.path.basename(path or "") or "(no file)"
+    if not path or not os.path.exists(path):
+        raise ValueError(f"{role} file nahi mili: {name}")
+    if os.path.getsize(path) <= 0:
+        raise ValueError(
+            f"{role} file khaali/corrupt hai (0 bytes): {name}\n"
+            "Us file ko dobara choose karein ya delete karein."
+        )
+    info = probe(path)
+    if video and not info.width:
+        raise ValueError(f"{role} readable image/video nahi hai: {name}")
+    if not video and info.duration <= 0 and not info.has_audio:
+        raise ValueError(f"{role} readable audio nahi hai: {name}")
+    return path
+
+
 def _audio_norm(label: str) -> str:
     """Common sample rate / layout so every audio stream can be mixed."""
     return (
@@ -55,6 +73,7 @@ def build_render_command(project: Project, output: str, quality: str = "Balanced
         raise ValueError("Output file path enter karein.")
 
     src = project.media
+    _readable(src.path, "Main video")
     width, height = int(src.width) or 1920, int(src.height) or 1080
     fps = src.fps if 1 <= src.fps <= 120 else 30.0
     main_duration = max(0.1, src.duration)
@@ -81,8 +100,9 @@ def build_render_command(project: Project, output: str, quality: str = "Balanced
 
     # ---------------- logos, subscribe buttons and green-screen clips ---------
     for overlay in project.overlays:
-        if not overlay.enabled or not os.path.exists(overlay.source or ""):
+        if not overlay.enabled:
             continue
+        _readable(overlay.source, overlay.title)
         start = 0.0 if overlay.full else max(0.0, overlay.start)
         end = main_duration if overlay.full else min(main_duration, overlay.end)
         duration = max(0.0, end - start)
@@ -198,7 +218,8 @@ def build_render_command(project: Project, output: str, quality: str = "Balanced
     end = project.end
     end_audio = ""  # filter label with the end-card audio
     total_duration = main_duration
-    if end.enabled and end.path and os.path.exists(end.path):
+    if end.enabled:
+        _readable(end.path, "End card")
         info = probe(end.path)
         image = _is_image(end.path)
         wanted = safe_number(end.duration, 5.0, 0.1)
@@ -297,7 +318,8 @@ def build_render_command(project: Project, output: str, quality: str = "Balanced
 
     # ---------------- background music ---------------------------------------
     bgm = project.bgm
-    if bgm.enabled and bgm.path and os.path.exists(bgm.path):
+    if bgm.enabled:
+        _readable(bgm.path, "BGM", video=False)
         timeline_start = 0.0 if bgm.full else safe_number(bgm.timeline_start)
         if timeline_start < main_duration - 0.01:
             bgm_dur = (

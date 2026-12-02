@@ -81,6 +81,27 @@ def anchor_name(overlay) -> str:
     return "Custom"
 
 
+def _check_media(path: str, parent, what: str, audio: bool = False) -> bool:
+    """Reject empty/corrupt files at the picker instead of failing in ffmpeg."""
+    size = os.path.getsize(path) if path and os.path.exists(path) else 0
+    info = probe(path) if size > 0 else None
+    if info is None:
+        good = False
+    elif audio:
+        good = info.duration > 0 or info.has_audio
+    else:
+        good = info.width > 0
+    if not good:
+        reason = " (0 bytes)" if size == 0 else ""
+        mb.showerror(
+            f"{what} read nahi hui",
+            f"{os.path.basename(path)}{reason} readable nahi hai.\n"
+            "Doosri file choose karein.",
+            parent=parent,
+        )
+    return good
+
+
 class OverlaysTab(BaseTab):
     def __init__(self, master, app):
         super().__init__(master, app, "Overlays", "Channel logo, subscribe button ya green-screen animation — kisi bhi timestamp par, kisi bhi jagah.")
@@ -139,7 +160,7 @@ class OverlaysTab(BaseTab):
             mb.showwarning("Pehle video import karein", "Main video import karne ke baad logo add karein.", parent=self)
             return
         path = ask_open_file("Channel logo (PNG) choose karein", IMAGE_TYPES, parent=self)
-        if not path:
+        if not path or not _check_media(path, self, "Channel logo"):
             return
         info = probe(path)
         aspect = (info.width / info.height) if info.width and info.height else 1.0
@@ -155,7 +176,7 @@ class OverlaysTab(BaseTab):
             mb.showwarning("Pehle video import karein", "Main video import karne ke baad overlay add karein.", parent=self)
             return
         path = ask_open_file("Green-screen video choose karein", VIDEO_TYPES, parent=self)
-        if not path:
+        if not path or not _check_media(path, self, "Green-screen video"):
             return
         info = probe(path)
         aspect = (info.width / info.height) if info.width and info.height else 16 / 9
@@ -350,7 +371,7 @@ class OverlaysTab(BaseTab):
     def _browse_source(self, overlay, var):
         types = VIDEO_TYPES if overlay.kind == "green" else IMAGE_TYPES
         path = ask_open_file("File choose karein", types, parent=self)
-        if not path:
+        if not path or not _check_media(path, self, overlay.title):
             return
         info = probe(path)
         overlay.source = path
@@ -734,7 +755,7 @@ class EndTab(BaseTab):
 
     def choose(self):
         path = ask_open_file("End screen choose karein", END_TYPES, parent=self)
-        if not path:
+        if not path or not _check_media(path, self, "End screen"):
             return
         info = probe(path)
         end = self.app.project.end
@@ -854,7 +875,7 @@ class BgmTab(BaseTab):
 
     def choose(self):
         path = ask_open_file("BGM audio choose karein", AUDIO_TYPES, parent=self)
-        if not path:
+        if not path or not _check_media(path, self, "BGM audio", audio=True):
             return
         info = probe(path)
         bgm = self.app.project.bgm
@@ -1032,6 +1053,7 @@ class ExportTab(BaseTab):
         try:
             result = build_render_command(project, output, self.quality.get())
         except Exception as exc:
+            self._write("✖ " + str(exc))
             mb.showerror("Render error", str(exc), parent=self)
             return
 
