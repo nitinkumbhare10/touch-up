@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import shlex
 import subprocess
 import tkinter.messagebox as mb
 
@@ -27,6 +28,11 @@ AUDIO_TYPES = [
 ]
 IMAGE_TYPES = [
     ("Images", "*.png *.jpg *.jpeg *.webp *.bmp"),
+    ("All files", "*.*"),
+]
+IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg", ".webp", ".bmp")
+END_TYPES = [
+    ("Video or image", "*.mp4 *.mkv *.mov *.avi *.webm *.m4v *.flv *.wmv *.png *.jpg *.jpeg *.webp *.bmp"),
     ("All files", "*.*"),
 ]
 FONT_TYPES = [
@@ -56,24 +62,48 @@ class BaseTab(ctk.CTkFrame):
 
 
 # ============================================================== Overlays ======
+ANCHORS = {
+    "Top-Left": (0.0, 0.0),
+    "Top-Center": (0.5, 0.0),
+    "Top-Right": (1.0, 0.0),
+    "Center": (0.5, 0.5),
+    "Bottom-Left": (0.0, 1.0),
+    "Bottom-Center": (0.5, 1.0),
+    "Bottom-Right": (1.0, 1.0),
+}
+ANCHOR_NAMES = list(ANCHORS) + ["Custom"]
+
+
+def anchor_name(overlay) -> str:
+    for name, (x, y) in ANCHORS.items():
+        if abs(overlay.x - x) < 0.01 and abs(overlay.y - y) < 0.01:
+            return name
+    return "Custom"
+
+
 class OverlaysTab(BaseTab):
     def __init__(self, master, app):
-        super().__init__(master, app, "Overlays", "Subscribe button ya green-screen animation — kisi bhi timestamp par, kisi bhi jagah.")
+        super().__init__(master, app, "Overlays", "Channel logo, subscribe button ya green-screen animation — kisi bhi timestamp par, kisi bhi jagah.")
         self.cards: dict[str, dict] = {}
 
         bar = ctk.CTkFrame(self.body, fg_color="transparent")
         bar.pack(fill="x", pady=(0, 10))
         ctk.CTkButton(
-            bar, text="+  Subscribe Button", height=36, corner_radius=10, fg_color=RED,
+            bar, text="+  Logo", width=92, height=36, corner_radius=10, fg_color=ACCENT,
+            hover_color="#376fd4", font=ctk.CTkFont(size=12, weight="bold"),
+            command=self.add_logo,
+        ).pack(side="left", padx=(0, 8))
+        ctk.CTkButton(
+            bar, text="+  Subscribe", width=116, height=36, corner_radius=10, fg_color=RED,
             hover_color="#d92e4d", font=ctk.CTkFont(size=12, weight="bold"),
             command=self.add_subscribe,
         ).pack(side="left", padx=(0, 8))
         ctk.CTkButton(
-            bar, text="+  Green Screen Video", height=36, corner_radius=10, fg_color=GREEN,
+            bar, text="+  Green Screen", width=136, height=36, corner_radius=10, fg_color=GREEN,
             hover_color="#1ba85a", text_color="#062112",
             font=ctk.CTkFont(size=12, weight="bold"), command=self.add_green,
         ).pack(side="left")
-        caption(bar, "  →  Position preview me drag karke bhi badli ja sakti hai.", side="left")
+        caption(self.body, "Position preview me drag karke bhi badli ja sakti hai.", pady=(0, 6))
 
         self.scroller = ctk.CTkScrollableFrame(
             self.body, fg_color="transparent", label_text="Timeline overlays",
@@ -81,18 +111,14 @@ class OverlaysTab(BaseTab):
         )
         self.scroller.pack(fill="both", expand=True)
         self.empty = ctk.CTkLabel(
-            self.scroller, text="Abhi koi overlay nahi.\nUpar se Subscribe Button ya Green Screen add karein.",
+            self.scroller, text="Abhi koi overlay nahi.\nUpar se Channel Logo, Subscribe ya Green Screen add karein.",
             font=ctk.CTkFont(size=13), text_color=MUTED, justify="center",
         )
         self.refresh()
 
     # ---------------------------------------------------------------- actions
-    def _default_range(self, length: float = 4.0) -> tuple[float, float]:
-        duration = max(0.0, self.app.project.media.duration)
-        t = min(max(0.0, self.app.preview.t), duration)
-        start = min(t, max(0.0, duration - length))
-        end = min(duration, start + length) if duration > 0 else length
-        return round(start, 2), round(max(end, start + 0.5), 2)
+    def _main_duration(self) -> float:
+        return max(0.1, self.app.project.media.duration)
 
     def add_subscribe(self):
         if not self.app.project.has_media:
@@ -106,9 +132,23 @@ class OverlaysTab(BaseTab):
             kind="subscribe", source=path, start=start, end=end,
             x=0.5, y=0.82, size=0.22, aspect=720 / 225,
         )
-        self.app.project.overlays.append(overlay)
-        self.refresh()
-        self.app.refresh_all()
+        self._add(overlay)
+
+    def add_logo(self):
+        if not self.app.project.has_media:
+            mb.showwarning("Pehle video import karein", "Main video import karne ke baad logo add karein.", parent=self)
+            return
+        path = ask_open_file("Channel logo (PNG) choose karein", IMAGE_TYPES, parent=self)
+        if not path:
+            return
+        info = probe(path)
+        aspect = (info.width / info.height) if info.width and info.height else 1.0
+        overlay = Overlay(
+            kind="logo", source=path, full=True,
+            start=0.0, end=self._main_duration(),
+            x=1.0, y=0.0, size=0.12, aspect=aspect, label="Logo",
+        )
+        self._add(overlay)
 
     def add_green(self):
         if not self.app.project.has_media:
@@ -123,7 +163,11 @@ class OverlaysTab(BaseTab):
         overlay = Overlay(
             kind="green", source=path, start=start, end=end,
             x=0.5, y=0.5, size=0.4, aspect=aspect,
+            use_audio=info.has_audio,
         )
+        self._add(overlay)
+
+    def _add(self, overlay: Overlay):
         self.app.project.overlays.append(overlay)
         self.refresh()
         self.app.refresh_all()
@@ -146,12 +190,14 @@ class OverlaysTab(BaseTab):
         overlay = self.app.project.find_overlay(overlay_id)
         if not overlay:
             return
-        refs["x"].set(overlay.x)
-        refs["y"].set(overlay.y)
+        refs["x"].set(overlay.x * 100)
+        refs["y"].set(overlay.y * 100)
+        if "anchor" in refs:
+            refs["anchor"].set(anchor_name(overlay))
 
     def _build_card(self, overlay: Overlay):
-        is_sub = overlay.kind == "subscribe"
-        accent = RED if is_sub else GREEN
+        is_green = overlay.kind == "green"
+        accent = {"subscribe": RED, "green": GREEN}.get(overlay.kind, ACCENT)
         f = card(self.scroller)
         f.pack(fill="x", padx=4, pady=6)
         f.grid_columnconfigure(0, weight=1)
@@ -180,7 +226,7 @@ class OverlaysTab(BaseTab):
         # source
         row = ctk.CTkFrame(f, fg_color="transparent")
         row.pack(fill="x", padx=12, pady=3)
-        src_label = ctk.CTkLabel(row, text="Image" if is_sub else "Video", font=ctk.CTkFont(size=11), text_color=MUTED, width=48, anchor="w")
+        src_label = ctk.CTkLabel(row, text="Video" if is_green else "Image", font=ctk.CTkFont(size=11), text_color=MUTED, width=48, anchor="w")
         src_label.pack(side="left")
         src_var = ctk.StringVar(value=os.path.basename(overlay.source) or "—")
         src_entry = ctk.CTkEntry(row, textvariable=src_var, state="readonly", height=28, font=ctk.CTkFont(size=11), fg_color=PANEL_2, border_color=BORDER)
@@ -190,7 +236,7 @@ class OverlaysTab(BaseTab):
             font=ctk.CTkFont(size=10), command=lambda: self._browse_source(overlay, src_var),
         ).pack(side="left", padx=2)
 
-        if is_sub:
+        if overlay.kind == "subscribe":
             row = ctk.CTkFrame(f, fg_color="transparent")
             row.pack(fill="x", padx=12, pady=3)
             text_var = ctk.StringVar(value=overlay.label)
@@ -206,12 +252,25 @@ class OverlaysTab(BaseTab):
                 command=lambda: self._regen_button(overlay, text_var.get(), color_var.get(), src_var),
             ).pack(side="left", padx=4)
 
+        # full video vs custom time range
+        if not is_green:
+            row = ctk.CTkFrame(f, fg_color="transparent")
+            row.pack(fill="x", padx=12, pady=(3, 0))
+            full_var = ctk.BooleanVar(value=overlay.full)
+            refs["full"] = full_var
+            ctk.CTkSwitch(
+                row, text="Full video", variable=full_var, font=ctk.CTkFont(size=11),
+                progress_color=accent,
+                command=lambda: self._set_full(overlay, full_var.get(), refs),
+            ).pack(side="left")
+            caption(row, "  (off = custom time range)", side="left")
+
         # time range
         row = ctk.CTkFrame(f, fg_color="transparent")
         row.pack(fill="x", padx=12, pady=3)
-        refs["start"] = ValueEntry(row, "Start", format_time(overlay.start), lambda v: self._set_time(overlay, "start", v), width=84)
+        refs["start"] = ValueEntry(row, "Start", format_time(overlay.start), lambda v: self._set_time(overlay, "start", v, refs), width=84)
         refs["start"].pack(side="left")
-        refs["end"] = ValueEntry(row, "End", format_time(overlay.end), lambda v: self._set_time(overlay, "end", v), width=84)
+        refs["end"] = ValueEntry(row, "End", format_time(overlay.end), lambda v: self._set_time(overlay, "end", v, refs), width=84)
         refs["end"].pack(side="left", padx=(8, 4))
         ctk.CTkButton(
             row, text="From", width=48, height=26, corner_radius=7, fg_color=PANEL_2,
@@ -221,6 +280,22 @@ class OverlaysTab(BaseTab):
             row, text="To", width=40, height=26, corner_radius=7, fg_color=PANEL_2,
             font=ctk.CTkFont(size=10), command=lambda: self._grab_time(overlay, "end", refs),
         ).pack(side="left", padx=2)
+        if overlay.full:
+            for key in ("start", "end"):
+                refs[key].entry.configure(state="disabled")
+
+        # anchor preset
+        row = ctk.CTkFrame(f, fg_color="transparent")
+        row.pack(fill="x", padx=12, pady=3)
+        ctk.CTkLabel(row, text="Anchor", font=ctk.CTkFont(size=11), text_color=MUTED, width=48, anchor="w").pack(side="left")
+        menu = ctk.CTkOptionMenu(
+            row, values=ANCHOR_NAMES, width=150, height=26, fg_color=PANEL_2,
+            button_color=accent, font=ctk.CTkFont(size=11),
+            command=lambda v: self._set_anchor(overlay, v, refs),
+        )
+        menu.set(anchor_name(overlay))
+        menu.pack(side="left", padx=4)
+        refs["anchor"] = menu
 
         # position
         row = ctk.CTkFrame(f, fg_color="transparent")
@@ -232,18 +307,35 @@ class OverlaysTab(BaseTab):
 
         row = ctk.CTkFrame(f, fg_color="transparent")
         row.pack(fill="x", padx=12, pady=3)
-        refs["size"] = ValueSlider(row, "Size %", overlay.size * 100, 3, 90, lambda v: self._set_pos(overlay, "size", v / 100), width=120, digits=0)
+        low, high = (5, 50) if overlay.kind == "logo" else (5, 100)
+        refs["size"] = ValueSlider(row, "Size %", overlay.size * 100, low, high, lambda v: self._set_pos(overlay, "size", v / 100), width=120, digits=0)
         refs["size"].pack(side="left")
         ValueSlider(row, "Fade", overlay.fade, 0, 1.5, lambda v: self._set_attr(overlay, "fade", v), width=120, digits=2).pack(side="left", padx=6)
 
-        if not is_sub:
+        if is_green:
             row = ctk.CTkFrame(f, fg_color="transparent")
             row.pack(fill="x", padx=12, pady=(3, 4))
             ValueEntry(row, "Key", overlay.key_color, lambda v: self._set_attr(overlay, "key_color", v), width=76).pack(side="left")
             ValueSlider(row, "Similar", overlay.similarity, 0, 0.6, lambda v: self._set_attr(overlay, "similarity", v), width=100, digits=2).pack(side="left", padx=6)
             ValueSlider(row, "Blend", overlay.blend, 0, 0.5, lambda v: self._set_attr(overlay, "blend", v), width=90, digits=2).pack(side="left", padx=6)
 
-        caption(f, f"Source clip start offset: {overlay.src_start:.2f}s  ·  Active {format_time(overlay.start)} → {format_time(overlay.end)}", padx=12, pady=(2, 10))
+            row = ctk.CTkFrame(f, fg_color="transparent")
+            row.pack(fill="x", padx=12, pady=(0, 4))
+            audio_var = ctk.BooleanVar(value=overlay.use_audio)
+            ctk.CTkSwitch(
+                row, text="Use clip audio / SFX", variable=audio_var, font=ctk.CTkFont(size=11),
+                progress_color=accent,
+                command=lambda: self._set_bool(overlay, "use_audio", audio_var),
+            ).pack(side="left")
+            ValueEntry(row, "Clip from", overlay.src_start, lambda v: self._set_attr(overlay, "src_start", parse_time(v, overlay.src_start)), width=76).pack(side="left", padx=(12, 0))
+
+        caption(
+            f,
+            f"Active {format_time(0 if overlay.full else overlay.start)} → "
+            f"{format_time(self._main_duration() if overlay.full else overlay.end)}"
+            + ("  ·  Full video" if overlay.full else ""),
+            padx=12, pady=(2, 10),
+        )
 
     # ---------------------------------------------------------------- handlers
     def _toggle(self, overlay, switch):
@@ -256,15 +348,14 @@ class OverlaysTab(BaseTab):
         self.app.refresh_all()
 
     def _browse_source(self, overlay, var):
-        types = IMAGE_TYPES if overlay.kind == "subscribe" else VIDEO_TYPES
+        types = VIDEO_TYPES if overlay.kind == "green" else IMAGE_TYPES
         path = ask_open_file("File choose karein", types, parent=self)
         if not path:
             return
+        info = probe(path)
         overlay.source = path
-        if overlay.kind == "green":
-            info = probe(path)
-            if info.width and info.height:
-                overlay.aspect = info.width / info.height
+        if info.width and info.height:
+            overlay.aspect = info.width / info.height
         var.set(os.path.basename(path))
         self.refresh()
         self.app.refresh_all()
@@ -275,27 +366,57 @@ class OverlaysTab(BaseTab):
         var.set(os.path.basename(overlay.source))
         self.app.refresh_all()
 
-    def _set_time(self, overlay, which, value):
+    def _set_full(self, overlay, value, refs):
+        overlay.full = bool(value)
+        if overlay.full:
+            overlay.start = 0.0
+            overlay.end = self._main_duration()
+            refs["start"].set(format_time(0))
+            refs["end"].set(format_time(overlay.end))
+        state = "disabled" if overlay.full else "normal"
+        refs["start"].entry.configure(state=state)
+        refs["end"].entry.configure(state=state)
+        self.app.refresh_all()
+
+    def _set_anchor(self, overlay, value, refs):
+        if value in ANCHORS:
+            overlay.x, overlay.y = ANCHORS[value]
+            refs["x"].set(overlay.x * 100)
+            refs["y"].set(overlay.y * 100)
+            self.app.refresh_all()
+
+    def _set_time(self, overlay, which, value, refs):
         seconds = parse_time(value, getattr(overlay, which))
-        duration = max(0.0, self.app.project.media.duration)
-        if duration > 0:
-            seconds = min(seconds, duration)
+        seconds = min(seconds, self._main_duration())
         setattr(overlay, which, round(seconds, 2))
+        overlay.full = False
+        if "full" in refs:
+            refs["full"].set(False)
         self.app.refresh_all()
 
     def _grab_time(self, overlay, which, refs):
+        overlay.full = False
+        if "full" in refs:
+            refs["full"].set(False)
+        refs["start"].entry.configure(state="normal")
+        refs["end"].entry.configure(state="normal")
         setattr(overlay, which, round(self.app.preview.t, 2))
         refs[which].set(format_time(getattr(overlay, which)))
         self.app.refresh_all()
 
     def _set_pos(self, overlay, attr, value):
         setattr(overlay, attr, round(value, 4))
+        if "anchor" in self.cards.get(overlay.id, {}):
+            self.cards[overlay.id]["anchor"].set(anchor_name(overlay))
         self.app.refresh_all()
 
     def _set_attr(self, overlay, attr, value):
         setattr(overlay, attr, value)
         self.app.refresh_all()
 
+    def _set_bool(self, overlay, attr, var):
+        setattr(overlay, attr, bool(var.get()))
+        self.app.refresh_all()
 
 # ==================================================================== Text ====
 class TextTab(BaseTab):
@@ -556,7 +677,7 @@ class TextTab(BaseTab):
 # =============================================================== End card =====
 class EndTab(BaseTab):
     def __init__(self, master, app):
-        super().__init__(master, app, "End Card / Video Binding", "Video ke bilkul end me koi bhi video append karein (outro, channel promo, link card).")
+        super().__init__(master, app, "End Card / Video Binding", "Video ya image ko end me append karein, ya video ke aakhri hisse par overlay karein.")
         self.scroller = ctk.CTkScrollableFrame(
             self.body, fg_color="transparent", label_text="End card settings",
             label_font=ctk.CTkFont(size=11), label_text_color=MUTED,
@@ -568,7 +689,7 @@ class EndTab(BaseTab):
 
         top = ctk.CTkFrame(self.card_frame, fg_color="transparent")
         top.pack(fill="x", padx=14, pady=(14, 6))
-        title(top, "Final video", size=14, color=CYAN)
+        title(top, "End screen", size=14, color=CYAN)
         self.info = ctk.CTkLabel(top, text="No file selected", font=ctk.CTkFont(size=11), text_color=MUTED)
         self.info.pack(side="right")
 
@@ -577,51 +698,74 @@ class EndTab(BaseTab):
         self.path_var = ctk.StringVar(value="")
         e = ctk.CTkEntry(row, textvariable=self.path_var, state="readonly", height=32, font=ctk.CTkFont(size=11), fg_color=PANEL_2, border_color=BORDER)
         e.pack(side="left", fill="x", expand=True, padx=(0, 8))
-        ctk.CTkButton(row, text="Choose Video", width=120, height=32, corner_radius=9, fg_color=CYAN, text_color="#052027", font=ctk.CTkFont(size=11, weight="bold"), command=self.choose).pack(side="left")
+        ctk.CTkButton(row, text="Choose Media", width=120, height=32, corner_radius=9, fg_color=CYAN, text_color="#052027", font=ctk.CTkFont(size=11, weight="bold"), command=self.choose).pack(side="left")
 
         row = ctk.CTkFrame(self.card_frame, fg_color="transparent")
         row.pack(fill="x", padx=14, pady=6)
+        ctk.CTkLabel(row, text="Mode", font=ctk.CTkFont(size=11), text_color=MUTED, width=74, anchor="w").pack(side="left")
+        self.mode_var = ctk.StringVar(value="Append after video")
+        self.mode_menu = ctk.CTkOptionMenu(
+            row, values=["Append after video", "Overlay at end"], width=160, height=28,
+            fg_color=PANEL_2, button_color=CYAN, font=ctk.CTkFont(size=11),
+            variable=self.mode_var, command=self._mode,
+        )
+        self.mode_menu.pack(side="left")
+
+        row = ctk.CTkFrame(self.card_frame, fg_color="transparent")
+        row.pack(fill="x", padx=14, pady=6)
+        self.duration_entry = ValueEntry(row, "Duration", 5, self._set_duration, width=84)
+        self.duration_entry.pack(side="left")
         self.start_entry = ValueEntry(row, "Clip start", 0, self._set_start, width=84)
-        self.start_entry.pack(side="left")
-        self.end_entry = ValueEntry(row, "Clip end", 0, self._set_end, width=84)
-        self.end_entry.pack(side="left", padx=(8, 0))
+        self.start_entry.pack(side="left", padx=(8, 0))
         caption(row, "  (seconds / mm:ss)", side="left")
 
         row = ctk.CTkFrame(self.card_frame, fg_color="transparent")
         row.pack(fill="x", padx=14, pady=(6, 14))
         self.enable_var = ctk.BooleanVar(value=False)
-        ctk.CTkSwitch(row, text="Append this video at the end", variable=self.enable_var, font=ctk.CTkFont(size=12), progress_color=CYAN, command=self._toggle).pack(side="left")
+        ctk.CTkSwitch(row, text="Enable end card", variable=self.enable_var, font=ctk.CTkFont(size=12), progress_color=CYAN, command=self._toggle).pack(side="left")
         self.audio_var = ctk.BooleanVar(value=False)
         ctk.CTkSwitch(row, text="Use its audio", variable=self.audio_var, font=ctk.CTkFont(size=12), progress_color=ACCENT, command=self._audio).pack(side="left", padx=18)
 
         note = card(self.scroller)
         note.pack(fill="x", padx=4, pady=10)
-        caption(note, "• End video ko main video ke resolution/fps par scale aur pad kiya jata hai (kisi bhi ratio ke liye safe).\n• Audio mix me is video ki awaz tab aaegi jab upar 'Use its audio' on hoga.", padx=14, pady=12)
+        caption(note, "• Append: end screen main video ke baad judta hai (image ho to silent stereo audio bhi banti hai).\n"
+                     "• Overlay at end: end screen video ke aakhri seconds par upar se dikhta hai.\n"
+                     "• Video ko main video ke resolution/fps par scale + pad kiya jata hai.", padx=14, pady=12)
 
     def choose(self):
-        path = ask_open_file("End video choose karein", VIDEO_TYPES, parent=self)
+        path = ask_open_file("End screen choose karein", END_TYPES, parent=self)
         if not path:
             return
         info = probe(path)
         end = self.app.project.end
         end.path = path
         end.start = 0.0
-        end.end = info.duration
+        image = os.path.splitext(path)[1].lower() in IMAGE_SUFFIXES
+        end.duration = 5.0 if image or info.duration <= 0 else min(info.duration, 10.0)
         end.enabled = True
         self.path_var.set(path)
         self.enable_var.set(True)
         self.audio_var.set(end.use_audio)
         self.start_entry.set(format_time(0))
-        self.end_entry.set(format_time(info.duration))
-        self.info.configure(text=f"{info.width}x{info.height} · {format_time(info.duration)}")
+        self.duration_entry.set(format_time(end.duration))
+        self.info.configure(
+            text=(f"Image · {info.width}x{info.height}" if image else
+                  f"{info.width}x{info.height} · {format_time(info.duration)} · "
+                  f"{'audio ✔' if info.has_audio else 'no audio'}")
+        )
+        self.app.refresh_all()
+
+    def _mode(self, value):
+        self.app.project.end.mode = "overlay" if value == "Overlay at end" else "append"
+        self.app.refresh_all()
+
+    def _set_duration(self, value):
+        self.app.project.end.duration = max(0.1, parse_time(value, self.app.project.end.duration))
         self.app.refresh_all()
 
     def _set_start(self, value):
         self.app.project.end.start = parse_time(value, self.app.project.end.start)
-        self.app.refresh_all()
-
-    def _set_end(self, value):
-        self.app.project.end.end = parse_time(value, self.app.project.end.end)
+        self.start_entry.set(format_time(self.app.project.end.start))
         self.app.refresh_all()
 
     def _toggle(self):
@@ -636,7 +780,7 @@ class EndTab(BaseTab):
 # ==================================================================== BGM =====
 class BgmTab(BaseTab):
     def __init__(self, master, app):
-        super().__init__(master, app, "Background Music", "Loop me BGM lagayein — kahan se kahan tak, kitni volume, fade in/out ke saath.")
+        super().__init__(master, app, "Background Music", "Loop me BGM lagayein — full video ya custom range, volume, fades aur ducking ke saath.")
         self.scroller = ctk.CTkScrollableFrame(
             self.body, fg_color="transparent", label_text="Music settings",
             label_font=ctk.CTkFont(size=11), label_text_color=MUTED,
@@ -666,13 +810,29 @@ class BgmTab(BaseTab):
         ctk.CTkSwitch(row, text="Loop", variable=self.loop_var, font=ctk.CTkFont(size=12), progress_color=ACCENT, command=self._loop).pack(side="left", padx=18)
 
         row = ctk.CTkFrame(f, fg_color="transparent")
+        row.pack(fill="x", padx=14, pady=6)
+        self.full_var = ctk.BooleanVar(value=False)
+        ctk.CTkSwitch(row, text="Full video", variable=self.full_var, font=ctk.CTkFont(size=12), progress_color=PURPLE, command=self._full).pack(side="left")
+        ctk.CTkLabel(row, text="Mix", font=ctk.CTkFont(size=11), text_color=MUTED).pack(side="left", padx=(18, 4))
+        self.mix_var = ctk.StringVar(value="Fixed level")
+        ctk.CTkOptionMenu(
+            row, values=["Fixed level", "Audio ducking"], width=150, height=28,
+            fg_color=PANEL_2, button_color=PURPLE, font=ctk.CTkFont(size=11),
+            variable=self.mix_var, command=self._mix,
+        ).pack(side="left")
+
+        row = ctk.CTkFrame(f, fg_color="transparent")
         row.pack(fill="x", padx=14, pady=8)
         self.src_entry = ValueEntry(row, "Music from", 0, self._set_src, width=84)
         self.src_entry.pack(side="left")
-        self.timeline_entry = ValueEntry(row, "Video at", 0, self._set_timeline, width=84)
-        self.timeline_entry.pack(side="left", padx=(8, 0))
-        self.duration_entry = ValueEntry(row, "Play for", 10, self._set_duration, width=84)
-        self.duration_entry.pack(side="left", padx=(8, 0))
+        caption(row, "  (music file ke andar ka offset)", side="left")
+
+        row = ctk.CTkFrame(f, fg_color="transparent")
+        row.pack(fill="x", padx=14, pady=(0, 8))
+        self.timeline_entry = ValueEntry(row, "Start at", 0, self._set_timeline, width=84)
+        self.timeline_entry.pack(side="left")
+        self.end_entry = ValueEntry(row, "End at", format_time(10), self._set_end, width=84)
+        self.end_entry.pack(side="left", padx=(8, 0))
 
         row = ctk.CTkFrame(f, fg_color="transparent")
         row.pack(fill="x", padx=14, pady=8)
@@ -680,13 +840,17 @@ class BgmTab(BaseTab):
         ValueSlider(row, "Fade in", 0.5, 0, 5, self._set_fade_in, width=140, digits=2).pack(side="left", padx=10)
         ValueSlider(row, "Fade out", 0.8, 0, 5, self._set_fade_out, width=140, digits=2).pack(side="left")
 
-        caption(f, "Loop on hone par music file apne aap repeat hoga aur 'Play for' tak chalega.\nOriginal video ki awaz bani rahegi; BGM uske neeche mix hogi.", padx=14, pady=(4, 14))
+        caption(f, "Loop on hone par music file apne aap repeat hoga.\n"
+                   "Ducking: original awaaz aate hi BGM apne aap neeche ho jata hai (sidechain compression).", padx=14, pady=(4, 14))
 
         row = ctk.CTkFrame(self.scroller, fg_color="transparent")
         row.pack(fill="x", padx=4, pady=10)
         ctk.CTkButton(row, text="▶ Preview BGM", height=32, corner_radius=9, fg_color=PANEL_2, font=ctk.CTkFont(size=11), command=self.preview_audio).pack(side="left")
         ctk.CTkButton(row, text="■ Stop", height=32, corner_radius=9, fg_color="transparent", text_color=MUTED, font=ctk.CTkFont(size=11), command=self.stop_audio).pack(side="left", padx=8)
         self._player = None
+
+    def _main_duration(self) -> float:
+        return max(0.1, self.app.project.media.duration)
 
     def choose(self):
         path = ask_open_file("BGM audio choose karein", AUDIO_TYPES, parent=self)
@@ -698,9 +862,8 @@ class BgmTab(BaseTab):
         bgm.enabled = True
         self.path_var.set(path)
         self.enable_var.set(True)
-        duration = min(10.0, info.duration or 10.0)
-        bgm.duration = duration
-        self.duration_entry.set(format_time(duration))
+        bgm.duration = min(10.0, info.duration or 10.0)
+        self._sync_end()
         self.info.configure(text=f"Audio · {format_time(info.duration)}")
         self.app.refresh_all()
 
@@ -711,16 +874,50 @@ class BgmTab(BaseTab):
     def _loop(self):
         self.app.project.bgm.loop = bool(self.loop_var.get())
 
+    def _sync_end(self):
+        bgm = self.app.project.bgm
+        self.end_entry.set(format_time(bgm.timeline_start + bgm.duration))
+
+    def _full(self):
+        bgm = self.app.project.bgm
+        bgm.full = bool(self.full_var.get())
+        if bgm.full:
+            bgm.timeline_start = 0.0
+            bgm.duration = self._main_duration()
+            self.timeline_entry.set(format_time(0))
+            self._sync_end()
+        state = "disabled" if bgm.full else "normal"
+        self.timeline_entry.entry.configure(state=state)
+        self.end_entry.entry.configure(state=state)
+        self.app.refresh_all()
+
+    def _mix(self, value):
+        self.app.project.bgm.ducking = value == "Audio ducking"
+        self.app.refresh_all()
+
     def _set_src(self, value):
         self.app.project.bgm.src_start = parse_time(value, self.app.project.bgm.src_start)
         self.app.refresh_all()
 
     def _set_timeline(self, value):
-        self.app.project.bgm.timeline_start = parse_time(value, self.app.project.bgm.timeline_start)
+        bgm = self.app.project.bgm
+        bgm.full = False
+        self.full_var.set(False)
+        self.timeline_entry.entry.configure(state="normal")
+        self.end_entry.entry.configure(state="normal")
+        bgm.timeline_start = min(parse_time(value, bgm.timeline_start), self._main_duration())
+        bgm.duration = min(bgm.duration, max(0.1, self._main_duration() - bgm.timeline_start))
+        self._sync_end()
         self.app.refresh_all()
 
-    def _set_duration(self, value):
-        self.app.project.bgm.duration = max(0.1, parse_time(value, self.app.project.bgm.duration))
+    def _set_end(self, value):
+        bgm = self.app.project.bgm
+        bgm.full = False
+        self.full_var.set(False)
+        self.end_entry.entry.configure(state="normal")
+        self.timeline_entry.entry.configure(state="normal")
+        end = min(parse_time(value, bgm.timeline_start + bgm.duration), self._main_duration())
+        bgm.duration = max(0.1, end - bgm.timeline_start)
         self.app.refresh_all()
 
     def _set_volume(self, value):
@@ -838,7 +1035,7 @@ class ExportTab(BaseTab):
             mb.showerror("Render error", str(exc), parent=self)
             return
 
-        self._write("$ ffmpeg  →  " + os.path.basename(output))
+        self._write("$ " + " ".join(shlex.quote(part) for part in result.cmd))
         self._write("Duration: " + format_time(result.duration) + "  |  Overlays: " + str(len([o for o in project.overlays if o.enabled])))
         self._logged = False
         self.progress.set(0)
@@ -868,8 +1065,9 @@ class ExportTab(BaseTab):
         if not self._logged:
             self._logged = True
             if worker.error:
-                last = worker.error.strip().splitlines()
-                self._write("✖ Error: " + (last[-1] if last else "unknown error"))
+                self._write("✖ ffmpeg failed")
+                for line in worker.error.strip().splitlines():
+                    self._write("  " + line)
             elif worker.cancelled:
                 self._write("Render cancelled.")
             else:

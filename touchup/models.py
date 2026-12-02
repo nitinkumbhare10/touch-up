@@ -28,25 +28,27 @@ class MediaInfo:
 
 @dataclass
 class Overlay:
-    """A subscribe button or a green-screen clip placed on the timeline."""
+    """A logo, subscribe button or green-screen clip placed on the timeline."""
 
     id: str = field(default_factory=new_id)
-    kind: str = "subscribe"  # "subscribe" | "green"
+    kind: str = "subscribe"  # "subscribe" | "green" | "logo"
     source: str = ""
     start: float = 0.0
     end: float = 5.0
-    x: float = 0.5  # centre position, fraction of frame width
-    y: float = 0.85  # centre position, fraction of frame height
+    full: bool = False  # show for the whole main video
+    x: float = 0.5  # 0 = left edge, 1 = right edge
+    y: float = 0.85  # 0 = top edge, 1 = bottom edge
     size: float = 0.18  # width as a fraction of frame width
     aspect: float = 3.2  # source width / height
     label: str = "SUBSCRIBE"
     fade: float = 0.25
     enabled: bool = True
 
-    # green-screen only
+    # green-screen / clip audio
+    use_audio: bool = False
     key_color: str = "#00FF00"
-    similarity: float = 0.22
-    blend: float = 0.08
+    similarity: float = 0.12
+    blend: float = 0.02
     src_start: float = 0.0  # offset inside the overlay clip
 
     @property
@@ -55,7 +57,10 @@ class Overlay:
 
     @property
     def title(self) -> str:
-        return "Subscribe Button" if self.kind == "subscribe" else "Green Screen"
+        return {
+            "subscribe": "Subscribe Button",
+            "green": "Green Screen",
+        }.get(self.kind, "Channel Logo")
 
 
 @dataclass
@@ -85,17 +90,14 @@ class TextItem:
 
 @dataclass
 class EndCard:
-    """A video appended at the very end of the main video."""
+    """A video or image shown at the end of the main video."""
 
     path: str = ""
-    start: float = 0.0  # trim start inside the end-card clip
-    end: float = 0.0  # trim end inside the end-card clip
+    mode: str = "append"  # "append" | "overlay"
+    start: float = 0.0  # trim start inside a video clip
+    duration: float = 5.0  # how long the end card is shown
     use_audio: bool = False
     enabled: bool = False
-
-    @property
-    def duration(self) -> float:
-        return max(0.0, self.end - self.start)
 
 
 @dataclass
@@ -104,12 +106,14 @@ class Bgm:
 
     path: str = ""
     loop: bool = True
+    full: bool = False  # play for the whole main video
     src_start: float = 0.0  # where to start inside the music file
     timeline_start: float = 0.0  # where it enters on the video timeline
     duration: float = 10.0  # how long it plays
     volume: float = 0.5
     fade_in: float = 0.5
     fade_out: float = 0.8
+    ducking: bool = False
     enabled: bool = False
 
 
@@ -127,7 +131,9 @@ class Project:
 
     @property
     def total_duration(self) -> float:
-        extra = self.end.duration if (self.end.enabled and self.end.path) else 0.0
+        extra = 0.0
+        if self.end.enabled and self.end.path and self.end.mode == "append":
+            extra = max(0.0, self.end.duration)
         return self.media.duration + extra
 
     def find_overlay(self, overlay_id: str):

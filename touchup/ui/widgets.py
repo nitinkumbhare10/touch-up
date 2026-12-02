@@ -80,17 +80,24 @@ class ValueEntry(ctk.CTkFrame):
         )
         self.entry.pack(side="left", padx=(0, 4))
         self.on_change = on_change
+        self._silent = False
         if on_change:
             self.var.trace_add("write", lambda *_: self._changed())
 
     def _changed(self):
+        if self._silent:
+            return
         try:
             self.on_change(self.var.get())
         except Exception:
             pass
 
     def set(self, value):
-        self.var.set(str(value))
+        self._silent = True
+        try:
+            self.var.set(str(value))
+        finally:
+            self._silent = False
 
     def get(self) -> str:
         return self.var.get()

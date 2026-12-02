@@ -251,10 +251,10 @@ class PreviewPanel(ctk.CTkFrame):
         if t < main_duration:
             return project.media.path, max(0.0, t)
         end = project.end
-        if end.enabled and end.path and os.path.exists(end.path):
-            local = end.start + (t - main_duration)
-            if local <= end.end or end.end <= 0:
-                return end.path, max(0.0, local)
+        if (end.enabled and end.path and os.path.exists(end.path)
+                and end.mode == "append" and t - main_duration <= end.duration
+                and not end.path.lower().endswith((".png", ".jpg", ".jpeg", ".webp", ".bmp"))):
+            return end.path, max(0.0, end.start + (t - main_duration))
         return None
 
     def _stream_size(self, path: str) -> tuple[int, int]:
@@ -528,22 +528,22 @@ class PreviewPanel(ctk.CTkFrame):
         self._overlay_hits.clear()
 
         for overlay in self.app.project.overlays:
-            if not overlay.enabled or not (overlay.start <= preview_time <= overlay.end):
+            show = overlay.full or (overlay.start <= preview_time <= overlay.end)
+            if not overlay.enabled or not show:
                 continue
-            color = RED if overlay.kind == "subscribe" else GREEN
+            color = {"subscribe": RED, "green": GREEN}.get(overlay.kind, ACCENT)
             ow = max(8, overlay.size * dw)
             oh = max(5, ow / max(0.05, overlay.aspect))
-            cx = x0 + overlay.x * dw
-            cy = y0 + overlay.y * dh
-            left, top, right, bottom = cx - ow / 2, cy - oh / 2, cx + ow / 2, cy + oh / 2
-            self._overlay_hits[overlay.id] = (left, top, right, bottom)
+            left = x0 + overlay.x * (dw - ow)
+            top = y0 + overlay.y * (dh - oh)
+            self._overlay_hits[overlay.id] = (left, top, left + ow, top + oh)
             self.canvas.create_rectangle(
-                left, top, right, bottom, outline=color, width=2, dash=(5, 3),
+                left, top, left + ow, top + oh, outline=color, width=2, dash=(5, 3),
                 tags=("ov", overlay.id),
             )
-            name = overlay.label if overlay.kind == "subscribe" else "Green Screen"
+            name = overlay.label if overlay.kind == "subscribe" else overlay.title
             self.canvas.create_text(
-                cx, max(8, top - 9), text=name, fill=color,
+                left + 2, max(8, top - 9), text=name, fill=color, anchor="w",
                 font=("DejaVu Sans", 9, "bold"), tags=("ov", overlay.id),
             )
 
@@ -715,20 +715,31 @@ class PreviewPanel(ctk.CTkFrame):
         project = self.app.project
         bar(0, project.media.duration, TL_ROWS[0][1], "#1d334d")
         for overlay in project.overlays:
-            if overlay.enabled and overlay.duration > 0:
-                color = RED if overlay.kind == "subscribe" else GREEN
-                bar(overlay.start, overlay.end, TL_ROWS[0][1], color)
+            if overlay.enabled:
+                color = {"subscribe": RED, "green": GREEN}.get(overlay.kind, ACCENT)
+                start = 0.0 if overlay.full else overlay.start
+                end = project.media.duration if overlay.full else overlay.end
+                bar(start, end, TL_ROWS[0][1], color)
         if project.end.enabled and project.end.path:
-            bar(project.media.duration, total, TL_ROWS[0][1], CYAN)
+            if project.end.mode == "overlay":
+                bar(
+                    max(0.0, project.media.duration - project.end.duration),
+                    project.media.duration, TL_ROWS[0][1], CYAN,
+                )
+            else:
+                bar(project.media.duration, total, TL_ROWS[0][1], CYAN)
         for item in project.texts:
             if item.enabled and item.duration > 0:
                 bar(item.start, item.end, TL_ROWS[1][1], ORANGE)
         if project.bgm.enabled and project.bgm.path:
-            bar(
-                project.bgm.timeline_start,
-                project.bgm.timeline_start + project.bgm.duration,
-                TL_ROWS[2][1], PURPLE,
-            )
+            if project.bgm.full:
+                bar(0, project.media.duration, TL_ROWS[2][1], PURPLE)
+            else:
+                bar(
+                    project.bgm.timeline_start,
+                    project.bgm.timeline_start + project.bgm.duration,
+                    TL_ROWS[2][1], PURPLE,
+                )
 
         # playhead
         px = x_of(self.t)
@@ -794,7 +805,10 @@ class PreviewPanel(ctk.CTkFrame):
         overlay = self.app.project.find_overlay(self._drag_id)
         if not overlay:
             return
-        overlay.x, overlay.y = nx, ny
+        ow = max(8, overlay.size * dw)
+        oh = max(5, ow / max(0.05, overlay.aspect))
+        overlay.x = round(_clamp((event.x - x0 - ow / 2) / max(1, dw - ow), 0.0, 1.0), 4)
+        overlay.y = round(_clamp((event.y - y0 - oh / 2) / max(1, dh - oh), 0.0, 1.0), 4)
         self.render_preview()
         self.app.on_overlay_moved(overlay.id)
 

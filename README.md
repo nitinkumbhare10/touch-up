@@ -5,11 +5,12 @@ Linux ke liye CustomTkinter + FFmpeg se bana video editing tool. YouTube ke **9:
 ## Features
 
 ### 1. Overlays
+- **Channel Logo** — PNG/image picker, full video ya custom time range, anchor presets (Top/Bottom/Center/Left/Right) + X% / Y% (0–100) aur size (5–50%).
 - **Subscribe Button** — built-in styled red button (text/color badal sakte hain) ya apni PNG image.
-- **Green Screen Video** — green background apne aap hat jata hai (chroma key), sirf animation dikhti hai aur uske niche original video.
+- **Green Screen Video** — green background apne aap hat jata hai (chroma key), sirf animation dikhti hai aur uske niche original video. Clip ki apni audio/SFX bhi mix ho sakti hai.
 - Start / End timestamp (`00:05.5` ya `5.5` dono chalte hain), playhead se "From ⏱ / To ⏱" button.
-- Position: preview me overlay ko **drag** karein ya X% / Y% / Size% sliders.
-- Fade in/out, green key color, similarity aur blend adjust.
+- Position: preview me overlay ko **drag** karein, anchor preset ya X% / Y% / Size% sliders. 0% aur 100% par bhi frame se bahar nahi katta.
+- Fade in/out, green key color, similarity (default 0.12) aur blend (default 0.02).
 - Ratio-independent: sab kuch frame ke percentage me hota hai, 16:9 ho ya 9:16.
 
 ### 2. Text (naya)
@@ -20,15 +21,16 @@ Linux ke liye CustomTkinter + FFmpeg se bana video editing tool. YouTube ke **9:
 - Multi-line text auto word-wrap hota hai; har text ka apna timeline row (orange) dikhta hai.
 
 ### 3. End Card / Video Binding
-- Video ke **sabse end** me koi bhi video append karein.
-- Us video ka startTime/endTime choose kar sakte hain.
-- Source ratio alag ho to black bars (pad) ke saath main video ke resolution par fit hota hai.
-- Optional: end video ki audio bhi mix karein.
+- Video ya image ko **sabse end** me append karein, ya video ke aakhri hisse par overlay karein.
+- Duration (seconds) aur video ke liye clip start time choose karein.
+- Source ratio alag ho to black bars (pad) ke saath main video ke resolution/fps par fit hota hai.
+- Optional: end video ki audio bhi mix karein. Image end card ke liye silent stereo track apne aap banti hai.
 
 ### 4. BGM
-- Apni audio file (mp3/wav/m4a...) background me loop me chalayein.
-- Music file me se **kahan se** shuru karna hai (`Music from`), video me **kahan** enter kare (`Video at`), **kitni der** chalana hai (`Play for`).
-- Volume (0–2x), fade in, fade out. Original video audio bani rehti hai, BGM uske neeche mix hoti hai.
+- Apni audio file (mp3/wav/m4a...) background me loop me chalayein — **Full video** ya custom range.
+- Music file me se **kahan se** shuru karna hai (`Music from`), video me **kahan** enter kare (`Start at`) aur **kahan** tak chale (`End at`).
+- Volume (0–2x), fade in, fade out.
+- Mixing mode: **Fixed level** (BGM full volume par) ya **Audio ducking** (awaaz aate hi BGM neeche).
 
 ### 5. Export
 - Fast / Balanced / High quality, MP4 (H.264 + AAC), progress bar aur cancel option.
@@ -82,10 +84,10 @@ dialog use kar leti hai (kaam same, look purana).
 ## Use kaise karein
 
 1. **Import Main Video** se video load karein.
-2. **Overlays** tab me button ya green video add karein → timestamp set karein → preview me drag karke position fix karein.
+2. **Overlays** tab me Channel Logo / Subscribe / Green Screen add karein → timestamp set karein → preview me drag karke position fix karein.
 3. **Text** tab me `+ Add Text` → likhein, font/time/position set karein (ya `Ctrl+T`).
-4. **End Card** me final video choose karke "Append this video at the end" on karein.
-5. **BGM** me audio choose karke loop / time / volume set karein.
+4. **End Card** me video ya image choose karke append/overlay mode aur duration set karein.
+5. **BGM** me audio choose karke full/custom range, mix mode aur volume set karein.
 6. **Export** me output path aur quality select karke **Render Video** dabayein.
 
 **Shortcuts:** `Space` = play/pause, `Ctrl+O` = import video, `Ctrl+T` = naya text,
@@ -109,11 +111,12 @@ yaad rehta hai.
 - UI: CustomTkinter (modern dark theme), antialiased **Xft Tk 8.6** fonts
 - Preview: FFmpeg real-time frame streaming + Tkinter canvas overlay dragging
 - Rendering: single FFmpeg filter_complex graph
-  - `chromakey` → green removal
-  - `overlay + enable='between(t,...)'` → timed overlays
+  - `chromakey` → green removal (RGBA, phir scale)
+  - `overlay + enable='between(t,...)'` → timed logo/text/green/end overlays; `setpts` se clip apne start time par sync hota hai
   - PIL-rendered transparent PNG + `overlay + enable='between(t,...)'` → timed text
-  - `concat` → end video binding
-  - `aloop/stream_loop + adelay + amix + volume + afade` → BGM
+  - `scale/pad/setsar/fps` + `concat` → end video/image append (image ke liye `anullsrc` silent audio)
+  - `-stream_loop -1 + atrim + adelay + afade + volume + amix(normalize=0)` → BGM
+  - `sidechaincompress` → audio ducking (original audio sidechain key)
 - Koi external Python video library (MoviePy etc.) nahi chahiye — bas FFmpeg.
 
 ## Files

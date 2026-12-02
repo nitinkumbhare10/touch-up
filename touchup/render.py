@@ -25,12 +25,26 @@ QUALITY = {
     "High": ("medium", "18"),
 }
 
+IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg", ".webp", ".bmp")
+
 
 @dataclass
 class BuildResult:
     cmd: List[str]
     filter_complex: str
     duration: float
+
+
+def _is_image(path: str) -> bool:
+    return os.path.splitext(path)[1].lower() in IMAGE_SUFFIXES
+
+
+def _audio_norm(label: str) -> str:
+    """Common sample rate / layout so every audio stream can be mixed."""
+    return (
+        f"{label}aresample=48000,"
+        "aformat=sample_fmts=fltp:channel_layouts=stereo"
+    )
 
 
 def build_render_command(project: Project, output: str, quality: str = "Balanced") -> BuildResult:
@@ -47,59 +61,100 @@ def build_render_command(project: Project, output: str, quality: str = "Balanced
     preset, crf = QUALITY.get(quality, QUALITY["Balanced"])
 
     inputs: List[str] = ["-i", src.path]
-    filters: List[str] = ["[0:v]fps=%g,setsar=1,format=yuv420p[base]" % fps]
-    current = "[base]"
     input_index = 1
 
-    # ---------------- overlays (subscribe buttons + green screen clips) --------
+    def add_input(*args: str) -> int:
+        nonlocal input_index
+        inputs.extend(args)
+        index = input_index
+        input_index += 1
+        return index
+
+    # Main video is normalised once; every later stage works at W x H.
+    filters: List[str] = [
+        f"[0:v]scale={width}:{height}:force_original_aspect_ratio=decrease,"
+        f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color=black,"
+        f"setsar=1,fps={fps:g},format=yuv420p[v0]"
+    ]
+    current = "[v0]"
+    overlay_audio: List[str] = []
+
+    # ---------------- logos, subscribe buttons and green-screen clips ---------
     for overlay in project.overlays:
-        if not overlay.enabled or overlay.duration <= 0 or not os.path.exists(overlay.source or ""):
+        if not overlay.enabled or not os.path.exists(overlay.source or ""):
+            continue
+        start = 0.0 if overlay.full else max(0.0, overlay.start)
+        end = main_duration if overlay.full else min(main_duration, overlay.end)
+        duration = max(0.0, end - start)
+        if duration <= 0.01:
             continue
 
-        duration = overlay.duration
+        info = probe(overlay.source)
         out_w = max(2, min(width, int(round(safe_number(overlay.size, 0.18) * width))))
-        out_h = max(2, min(height, int(round(out_w / max(0.05, safe_number(overlay.aspect, 3.2, 0.05))))))
-        vlabel = f"[{input_index}:v]"
+        out_aspect = overlay.aspect if overlay.aspect > 0 else (info.aspect if info.width else 3.2)
+        out_h = max(2, min(height, int(round(out_w / max(0.05, out_aspect)))))
         olabel = f"[ov{overlay.id}]"
-
-        if overlay.kind == "subscribe":
-            inputs += ["-loop", "1", "-framerate", "%g" % fps, "-i", overlay.source]
-            chain = (
-                f"{vlabel}trim=duration={duration:.3f},setpts=PTS-STARTPTS,"
-                f"scale={out_w}:{out_h},format=rgba"
+        fade = min(safe_number(overlay.fade), duration / 3.0)
+        fade_chain = ""
+        if fade > 0.01:
+            fade_chain = (
+                f",fade=t=in:st=0:d={fade:.3f}:alpha=1"
+                f",fade=t=out:st={duration - fade:.3f}:d={fade:.3f}:alpha=1"
             )
-        else:
-            inputs += ["-i", overlay.source]
-            start_src = safe_number(overlay.src_start)
+        shift = f",setpts=PTS+{start:.3f}/TB"
+
+        if overlay.kind == "green":
+            index = add_input("-i", overlay.source)
+            src_start = safe_number(overlay.src_start)
             chain = (
-                f"{vlabel}trim=start={start_src:.3f}:end={start_src + duration:.3f},"
+                f"[{index}:v]trim=start={src_start:.3f}:end={src_start + duration:.3f},"
                 f"setpts=PTS-STARTPTS,"
                 f"chromakey=color={chromakey_hex(overlay.key_color)}:"
-                f"similarity={safe_number(overlay.similarity, 0.22):.3f}:"
-                f"blend={safe_number(overlay.blend, 0.08):.3f},"
+                f"similarity={safe_number(overlay.similarity, 0.12):.3f}:"
+                f"blend={safe_number(overlay.blend, 0.02):.3f},"
+                f"format=rgba,scale={out_w}:{out_h}"
+                f"{fade_chain}{shift}{olabel}"
+            )
+            filters.append(chain)
+
+            if overlay.use_audio and info.has_audio:
+                delay_ms = int(round(start * 1000))
+                alabel = f"[ova{overlay.id}]"
+                filters.append(
+                    _audio_norm(
+                        f"[{index}:a]atrim=start={src_start:.3f}:end={src_start + duration:.3f},"
+                        f"asetpts=PTS-STARTPTS,"
+                    )
+                    + f",adelay={delay_ms}|{delay_ms}{alabel}"
+                )
+                overlay_audio.append(alabel)
+        else:
+            # PNG logo or generated subscribe button: a still image, looped.
+            index = add_input("-loop", "1", "-framerate", f"{fps:g}", "-i", overlay.source)
+            filters.append(
+                f"[{index}:v]trim=end={duration:.3f},setpts=PTS-STARTPTS,"
                 f"scale={out_w}:{out_h},format=rgba"
+                f"{fade_chain}{shift}{olabel}"
             )
 
-        fade = min(safe_number(overlay.fade), duration / 3.0)
-        if fade > 0.01:
-            chain += f",fade=t=in:st=0:d={fade:.3f}:alpha=1"
-            chain += f",fade=t=out:st={duration - fade:.3f}:d={fade:.3f}:alpha=1"
-
-        filters.append(chain + olabel)
-
-        x = int(max(0, min(width - out_w, round(safe_number(overlay.x, 0.5) * width - out_w / 2))))
-        y = int(max(0, min(height - out_h, round(safe_number(overlay.y, 0.85) * height - out_h / 2))))
-        next_label = f"[mix{input_index}]"
+        next_label = f"[mix{overlay.id}]"
         filters.append(
-            f"{current}{olabel}overlay=x={x}:y={y}:"
-            f"enable='between(t,{overlay.start:.3f},{overlay.end:.3f})':format=auto{next_label}"
+            f"{current}{olabel}overlay="
+            f"x=(W-w)*{safe_number(overlay.x, 0.5):.4f}:"
+            f"y=(H-h)*{safe_number(overlay.y, 0.85):.4f}:"
+            f"enable='between(t,{start:.3f},{end:.3f})':eof_action=pass:format=auto"
+            f"{next_label}"
         )
         current = next_label
-        input_index += 1
 
     # ---------------- timed text overlays -------------------------------------
     for text_index, item in enumerate(project.texts):
         if not item.enabled or item.duration <= 0 or not (item.text or "").strip():
+            continue
+        start = max(0.0, item.start)
+        end = min(main_duration, item.end)
+        duration = max(0.0, end - start)
+        if duration <= 0.01:
             continue
 
         text_dir = os.path.join(tempfile.gettempdir(), "touchup_studio")
@@ -113,119 +168,204 @@ def build_render_command(project: Project, output: str, quality: str = "Balanced
             max_width=max(64, int(width * 0.88)),
         )
         out_w, out_h = min(width, text_w), min(height, text_h)
+        index = add_input("-loop", "1", "-framerate", f"{fps:g}", "-i", text_file)
 
-        duration = item.duration
-        inputs += ["-loop", "1", "-framerate", "%g" % fps, "-i", text_file]
-        chain = f"[{input_index}:v]trim=duration={duration:.3f},setpts=PTS-STARTPTS,format=rgba"
         fade = min(safe_number(item.fade), duration / 3.0)
+        fade_chain = ""
         if fade > 0.01:
-            chain += f",fade=t=in:st=0:d={fade:.3f}:alpha=1"
-            chain += f",fade=t=out:st={duration - fade:.3f}:d={fade:.3f}:alpha=1"
+            fade_chain = (
+                f",fade=t=in:st=0:d={fade:.3f}:alpha=1"
+                f",fade=t=out:st={duration - fade:.3f}:d={fade:.3f}:alpha=1"
+            )
         tlabel = f"[txt{text_index}]"
-        filters.append(chain + tlabel)
-
-        x = int(max(0, min(width - out_w, round(item.x * width - out_w / 2))))
-        y = int(max(0, min(height - out_h, round(item.y * height - out_h / 2))))
+        filters.append(
+            f"[{index}:v]trim=end={duration:.3f},setpts=PTS-STARTPTS,"
+            f"scale={out_w}:{out_h},format=rgba{fade_chain}"
+            f",setpts=PTS+{start:.3f}/TB{tlabel}"
+        )
+        # TextItem x/y are the centre of the box (preview draws it the same way).
+        x = max(0, min(width - out_w, round(item.x * width - out_w / 2)))
+        y = max(0, min(height - out_h, round(item.y * height - out_h / 2)))
         next_label = f"[txtmix{text_index}]"
         filters.append(
             f"{current}{tlabel}overlay=x={x}:y={y}:"
-            f"enable='between(t,{item.start:.3f},{item.end:.3f})':format=auto{next_label}"
+            f"enable='between(t,{start:.3f},{end:.3f})':eof_action=pass:format=auto"
+            f"{next_label}"
         )
         current = next_label
-        input_index += 1
 
-    # ---------------- end card (appended video) --------------------------------
+    # ---------------- end card -------------------------------------------------
     end = project.end
-    end_duration = 0.0
-    end_has_audio = False
-    end_audio_index = -1
-    end_stream = None
-
+    end_audio = ""  # filter label with the end-card audio
+    total_duration = main_duration
     if end.enabled and end.path and os.path.exists(end.path):
         info = probe(end.path)
-        wanted = end.duration if end.duration > 0 else info.duration
-        usable = max(0.0, info.duration - safe_number(end.start))
-        if min(wanted, usable) >= 0.05:
-            end_stream = info
-            end_duration = min(wanted, usable)
-            inputs += ["-i", end.path]
-            ev = f"[{input_index}:v]"
-            chain = (
-                f"{ev}trim=start={safe_number(end.start):.3f}:"
-                f"end={safe_number(end.start) + end_duration:.3f},setpts=PTS-STARTPTS,"
+        image = _is_image(end.path)
+        wanted = safe_number(end.duration, 5.0, 0.1)
+        if image:
+            wanted = min(wanted, 600.0)
+        else:
+            source_avail = max(0.0, info.duration - safe_number(end.start))
+            if source_avail <= 0.05:
+                wanted = 0.0
+            else:
+                wanted = min(wanted, source_avail)
+
+        if wanted > 0.05:
+            end_index = (
+                add_input("-loop", "1", "-framerate", f"{fps:g}", "-t", f"{wanted:.3f}",
+                          "-i", end.path)
+                if image else add_input("-i", end.path)
+            )
+            if image:
+                trim = f"trim=end={wanted:.3f},"
+                audio_trim = ""
+            else:
+                trim = (
+                    f"trim=start={safe_number(end.start):.3f}:"
+                    f"end={safe_number(end.start) + wanted:.3f},"
+                )
+                audio_trim = (
+                    f"atrim=start={safe_number(end.start):.3f}:"
+                    f"end={safe_number(end.start) + wanted:.3f},"
+                )
+            norm = (
                 f"scale={width}:{height}:force_original_aspect_ratio=decrease,"
                 f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color=black,"
-                f"setsar=1,fps=%g,format=yuv420p[endv]" % fps
+                f"setsar=1,fps={fps:g},format=yuv420p"
             )
-            filters.append(chain)
-            filters.append(f"{current}[endv]concat=n=2:v=1:a=0[withEnd]")
-            current = "[withEnd]"
-            end_has_audio = info.has_audio
-            end_audio_index = input_index
-            input_index += 1
 
-    total_duration = main_duration + end_duration
-    video_label = current
+            if end.mode == "overlay":
+                overlay_start = max(0.0, main_duration - wanted)
+                filters.append(
+                    f"[{end_index}:v]{trim}setpts=PTS-STARTPTS,{norm}"
+                    f",setpts=PTS+{overlay_start:.3f}/TB[endov]"
+                )
+                next_label = "[withEnd]"
+                filters.append(
+                    f"{current}[endov]overlay="
+                    f"x=(W-w)/2:y=(H-h)/2:"
+                    f"enable='between(t,{overlay_start:.3f},{main_duration:.3f})':"
+                    f"eof_action=pass:format=auto{next_label}"
+                )
+                current = next_label
+                total_duration = main_duration
+                if end.use_audio and info.has_audio and not image:
+                    delay_ms = int(round(overlay_start * 1000))
+                    filters.append(
+                        _audio_norm(
+                            f"[{end_index}:a]{audio_trim}asetpts=PTS-STARTPTS,"
+                        )
+                        + f",adelay={delay_ms}|{delay_ms}[enda]"
+                    )
+                    end_audio = "[enda]"
+            else:
+                filters.append(f"[{end_index}:v]{trim}setpts=PTS-STARTPTS,{norm}[endv]")
+                filters.append(f"{current}[endv]concat=n=2:v=1:a=0[withEnd]")
+                current = "[withEnd]"
+                total_duration = main_duration + wanted
+                if end.use_audio and info.has_audio and not image:
+                    filters.append(
+                        _audio_norm(
+                            f"[{end_index}:a]{audio_trim}asetpts=PTS-STARTPTS,"
+                        )
+                        + "[enda]"
+                    )
+                else:
+                    filters.append(
+                        f"anullsrc=channel_layout=stereo:sample_rate=48000,"
+                        f"atrim=duration={wanted:.3f},"
+                        f"aformat=sample_fmts=fltp:channel_layouts=stereo[enda]"
+                    )
+                end_audio = "[enda]"
 
-    # ---------------- audio bed -------------------------------------------------
-    audio_labels: List[str] = []
-
+    # ---------------- main audio bed ------------------------------------------
     if src.has_audio:
-        filters.append(f"[0:a]atrim=duration={main_duration:.3f},asetpts=PTS-STARTPTS[a0]")
-        audio_labels.append("[a0]")
-
-    bgm = project.bgm
-    if bgm.enabled and bgm.path and os.path.exists(bgm.path):
-        if bgm.loop:
-            inputs += ["-stream_loop", "-1"]
-        inputs += ["-i", bgm.path]
-        bstart = safe_number(bgm.src_start)
-        bdur = max(0.1, safe_number(bgm.duration, 10.0, 0.1))
-        timeline_start = safe_number(bgm.timeline_start)
-        volume = max(0.0, min(4.0, safe_number(bgm.volume, 0.5)))
-        chain = (
-            f"[{input_index}:a]atrim=start={bstart:.3f}:end={bstart + bdur:.3f},"
-            f"asetpts=PTS-STARTPTS,volume={volume:.3f}"
-        )
-        if timeline_start > 0.001:
-            delay_ms = int(round(timeline_start * 1000))
-            chain += f",adelay={delay_ms}|{delay_ms}"
-        fade_in = min(safe_number(bgm.fade_in), bdur / 2.0)
-        fade_out = min(safe_number(bgm.fade_out), bdur / 2.0)
-        if fade_in > 0.01:
-            chain += f",afade=t=in:st={timeline_start:.3f}:d={fade_in:.3f}"
-        if fade_out > 0.01:
-            chain += (
-                f",afade=t=out:st={timeline_start + bdur - fade_out:.3f}:d={fade_out:.3f}"
-            )
-        filters.append(chain + "[bgma]")
-        audio_labels.append("[bgma]")
-        input_index += 1
-
-    if end_has_audio and end.use_audio and end_audio_index >= 0:
-        delay_ms = int(round(main_duration * 1000))
         filters.append(
-            f"[{end_audio_index}:a]atrim=start={safe_number(end.start):.3f}:"
-            f"end={safe_number(end.start) + end_duration:.3f},asetpts=PTS-STARTPTS,"
-            f"adelay={delay_ms}|{delay_ms}[enda]"
+            _audio_norm(
+                f"[0:a]atrim=duration={main_duration:.3f},asetpts=PTS-STARTPTS,"
+            )
+            + f",apad,atrim=duration={main_duration:.3f}[maina]"
         )
-        audio_labels.append("[enda]")
-
-    if not audio_labels:
-        inputs += [
-            "-f", "lavfi", "-t", f"{total_duration:.3f}", "-i",
-            "anullsrc=channel_layout=stereo:sample_rate=44100",
-        ]
-        filters.append(f"[{input_index}:a]anull[a0]")
-        audio_labels.append("[a0]")
-
-    if len(audio_labels) == 1:
-        filters.append(f"{audio_labels[0]}apad,atrim=duration={total_duration:.3f}[aout]")
     else:
         filters.append(
-            "".join(audio_labels)
-            + f"amix=inputs={len(audio_labels)}:duration=longest:normalize=0,"
-            f"apad,atrim=duration={total_duration:.3f}[aout]"
+            f"anullsrc=channel_layout=stereo:sample_rate=48000,"
+            f"atrim=duration={main_duration:.3f},"
+            f"aformat=sample_fmts=fltp:channel_layouts=stereo[maina]"
+        )
+    main_audio = "[maina]"
+
+    # ---------------- background music ---------------------------------------
+    bgm = project.bgm
+    if bgm.enabled and bgm.path and os.path.exists(bgm.path):
+        timeline_start = 0.0 if bgm.full else safe_number(bgm.timeline_start)
+        if timeline_start < main_duration - 0.01:
+            bgm_dur = (
+                main_duration if bgm.full
+                else max(0.1, safe_number(bgm.duration, 10.0, 0.1))
+            )
+            bgm_dur = min(bgm_dur, main_duration - timeline_start)
+            source_start = safe_number(bgm.src_start)
+            volume = max(0.0, min(4.0, safe_number(bgm.volume, 0.5)))
+            index = add_input(
+                *(("-stream_loop", "-1") if bgm.loop else ()), "-i", bgm.path
+            )
+            chain = _audio_norm(
+                f"[{index}:a]atrim=start={source_start:.3f}:"
+                f"end={source_start + bgm_dur:.3f},asetpts=PTS-STARTPTS,"
+            ) + f",volume={volume:.3f}"
+
+            fade_in = min(safe_number(bgm.fade_in), bgm_dur / 2.0)
+            fade_out = min(safe_number(bgm.fade_out), bgm_dur / 2.0)
+            if fade_in > 0.01:
+                chain += f",afade=t=in:st=0:d={fade_in:.3f}"
+            if fade_out > 0.01:
+                chain += f",afade=t=out:st={bgm_dur - fade_out:.3f}:d={fade_out:.3f}"
+            delay_ms = int(round(timeline_start * 1000))
+            if delay_ms > 0:
+                chain += f",adelay={delay_ms}|{delay_ms}"
+            filters.append(chain + "[bgmraw]")
+
+            if src.has_audio and bgm.ducking:
+                # [0:a] is the sidechain key, so the music drops under speech.
+                filters.append("[maina]asplit=2[mainmix][sidekey]")
+                filters.append(
+                    "[bgmraw][sidekey]sidechaincompress="
+                    "threshold=0.02:ratio=6:attack=200:release=1000[bgmduck]"
+                )
+                filters.append(
+                    "[mainmix][bgmduck]amix=inputs=2:duration=first:"
+                    "dropout_transition=0:normalize=0[ducked]"
+                )
+                main_audio = "[ducked]"
+            else:
+                filters.append(
+                    f"{main_audio}[bgmraw]amix=inputs=2:duration=first:"
+                    f"dropout_transition=0:normalize=0[mainmix]"
+                )
+                main_audio = "[mainmix]"
+
+    # ---------------- overlay clip audio (SFX on green-screen clips) ----------
+    for audio_index, label in enumerate(overlay_audio):
+        next_label = f"[sfxmix{audio_index}]"
+        filters.append(
+            f"{main_audio}{label}amix=inputs=2:duration=first:"
+            f"dropout_transition=0:normalize=0{next_label}"
+        )
+        main_audio = next_label
+
+    # ---------------- final audio --------------------------------------------
+    if end_audio:
+        if end.mode == "overlay":
+            filters.append(
+                f"{main_audio}{end_audio}amix=inputs=2:duration=first:"
+                f"dropout_transition=0:normalize=0[aout]"
+            )
+        else:
+            filters.append(f"{main_audio}{end_audio}concat=n=2:v=0:a=1[aout]")
+    else:
+        filters.append(
+            f"{main_audio}apad,atrim=duration={total_duration:.3f}[aout]"
         )
 
     filter_complex = ";".join(filters)
@@ -233,7 +373,7 @@ def build_render_command(project: Project, output: str, quality: str = "Balanced
     cmd = [FFMPEG, "-y", *inputs]
     cmd += [
         "-filter_complex", filter_complex,
-        "-map", video_label,
+        "-map", current,
         "-map", "[aout]",
         "-c:v", "libx264",
         "-preset", preset,
