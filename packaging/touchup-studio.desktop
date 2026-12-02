@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=TouchUp Studio
+GenericName=Video Overlay Editor
+Comment=Subscribe button, green-screen overlays, end card aur BGM — FFmpeg powered
+Exec=touchup-studio %F
+Icon=touchup-studio
+Terminal=false
+Categories=AudioVideo;Video;AudioVideoEditing;
+Keywords=video;overlay;green screen;chroma;bgm;subscribe;edit;
+StartupNotify=true
+StartupWMClass=Touchup-studio
+X-AppImage-Version=1.0.0

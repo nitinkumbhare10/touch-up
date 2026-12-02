@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# TouchUp Studio AppImage launcher
+set -e
+HERE="$(dirname "$(readlink -f "$0")")"
+
+# Keep the host's ~/.local site-packages out of the bundled interpreter.
+export PYTHONNOUSERSITE=1
+export PYTHONHOME="$HERE/python"
+export PATH="$HERE/usr/bin:$HERE/python/bin:$PATH"
+export GDK_BACKEND="${GDK_BACKEND:-x11}"
+
+# Use the bundled Xft-enabled Tk 8.6 so fonts are antialiased and crisp.
+# (The portable CPython's own Tk 9 build has no Xft and falls back to
+# pixelated X11 bitmap fonts.)
+TK_BUNDLE="$HERE/usr/lib/tk86"
+if [ -d "$TK_BUNDLE" ]; then
+    if PYTHONPATH="$TK_BUNDLE/pylib" \
+       LD_LIBRARY_PATH="$TK_BUNDLE${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
+       TCL_LIBRARY="$TK_BUNDLE/tcl8.6" \
+       TK_LIBRARY="$TK_BUNDLE/tk8.6" \
+       "$HERE/python/bin/python3" -c "import tkinter" >/dev/null 2>&1; then
+        export PYTHONPATH="$TK_BUNDLE/pylib${PYTHONPATH:+:$PYTHONPATH}"
+        export LD_LIBRARY_PATH="$TK_BUNDLE${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+        export TCL_LIBRARY="$TK_BUNDLE/tcl8.6"
+        export TK_LIBRARY="$TK_BUNDLE/tk8.6"
+    else
+        echo "TouchUp: bundled Xft Tk unavailable, using the default Tk." >&2
+    fi
+fi
+
+exec "$HERE/python/bin/python3" "$HERE/usr/share/touchup/main.py" "$@"
